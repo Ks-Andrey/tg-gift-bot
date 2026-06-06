@@ -16,4 +16,6 @@ export interface Filters {
   targetGiftIds: string[];
   /** Не покупать, если остаток меньше этого числа (0 = неважно) */
   minAvailability: number;
+  /** Кому покупать подарки: пусто = себе, иначе @username или id */
+  recipient: string;
 }

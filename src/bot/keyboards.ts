@@ -30,5 +30,7 @@ export function settingsMenu(c: Filters): InlineKeyboard {
     .row()
     .text(`Целевые id: ${c.targetGiftIds.join(",") || "любые"}`, "set:targetGiftIds")
     .row()
+    .text(`Получатель: ${c.recipient || "я сам"}`, "set:recipient")
+    .row()
     .text("⬅️ Назад", "menu");
 }

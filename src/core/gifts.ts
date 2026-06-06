@@ -18,12 +18,25 @@ export async function getStarBalance(client: TelegramClient): Promise<number> {
   return amountToNumber(status.balance);
 }
 
-/** Покупает один подарок `gift` и отправляет его себе. */
-export async function buyGiftForSelf(client: TelegramClient, gift: Api.StarGift): Promise<boolean> {
-  const me = await client.getInputEntity("me");
+/**
+ * Резолвит получателя подарка в InputPeer.
+ * Пусто → сам пользователь ("me"); иначе @username / id / телефон.
+ */
+export async function resolveRecipient(
+  client: TelegramClient,
+  recipient: string
+): Promise<Api.TypeInputPeer> {
+  return client.getInputEntity(recipient && recipient.length ? recipient : "me");
+}
 
+/** Покупает один подарок `gift` и отправляет его получателю `peer`. */
+export async function buyGift(
+  client: TelegramClient,
+  gift: Api.StarGift,
+  peer: Api.TypeInputPeer
+): Promise<boolean> {
   const invoice = new Api.InputInvoiceStarGift({
-    peer: me,
+    peer,
     giftId: gift.id,
     hideName: false,
   });

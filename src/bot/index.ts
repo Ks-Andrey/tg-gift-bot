@@ -4,7 +4,7 @@ import { config, assertBotToken, assertEncryptionKey } from "../config";
 import * as users from "../db/users";
 import { loginWithQr } from "../core/login";
 import { manager } from "../core/sessionManager";
-import { getStarBalance, fetchStarGifts } from "../core/gifts";
+import { getStarBalance, fetchStarGifts, resolveRecipient } from "../core/gifts";
 import { giftPrice, giftName } from "../utils";
 import type { Filters } from "../types";
 import { mainMenu, settingsMenu } from "./keyboards";
@@ -60,7 +60,8 @@ async function statusText(id: bigint): Promise<string> {
     `• кол-во/подарок: ${c.maxQtyPerGift}\n` +
     `• мин. остаток: ${c.minAvailability || 0}\n` +
     `• интервал: ${c.pollMinMs}–${c.pollMaxMs} мс\n` +
-    `• целевые id: ${c.targetGiftIds.join(",") || "любые"}`;
+    `• целевые id: ${c.targetGiftIds.join(",") || "любые"}\n` +
+    `• получатель: ${c.recipient || "я сам"}`;
   return txt;
 }
 
@@ -254,6 +255,15 @@ export function createBot(): Bot {
     await ctx.reply("Введи id подарков через запятую, или «-» чтобы покупать любые подходящие:");
   });
 
+  bot.callbackQuery("set:recipient", async (ctx) => {
+    stateOf(BigInt(ctx.from.id)).awaitingSetting = "set:recipient";
+    await ctx.answerCallbackQuery();
+    await ctx.reply(
+      "Кому покупать подарки? Пришли @username или id пользователя, " +
+        "или «-» чтобы покупать себе."
+    );
+  });
+
   // ── Баланс и витрина ──
   bot.callbackQuery("balance", async (ctx) => {
     const id = BigInt(ctx.from.id);
@@ -335,6 +345,18 @@ export function createBot(): Bot {
         } else if (which === "set:targetGiftIds") {
           const ids = text === "-" ? [] : text.split(",").map((s) => s.trim()).filter(Boolean);
           await users.setFilter(id, "targetGiftIds", ids);
+        } else if (which === "set:recipient") {
+          const recipient = text === "-" ? "" : text;
+          // Если аккаунт подключён — проверим, что получатель резолвится.
+          if (recipient) {
+            try {
+              const client = await manager.ensureClient(id);
+              await resolveRecipient(client, recipient);
+            } catch {
+              throw new Error("Не удалось найти такого пользователя. Проверь @username или id.");
+            }
+          }
+          await users.setFilter(id, "recipient", recipient);
         } else {
           const entry = NUMERIC_SETTINGS[which]!;
           const n = Number(text);

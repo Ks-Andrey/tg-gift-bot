@@ -29,6 +29,7 @@ model User {
   maxQtyPerGift   Int     @default(1)
   targetGiftIds   String  @default("") // id через запятую
   minAvailability Int     @default(0)
+  recipient       String  @default("") // пусто = себе, иначе @username или id
 
   createdAt DateTime   @default(now())
   updatedAt DateTime   @updatedAt
