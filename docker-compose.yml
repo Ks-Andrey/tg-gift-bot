@@ -1,0 +1,29 @@
+services:
+  db:
+    image: postgres:16-alpine
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: presents
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-presents}
+      POSTGRES_DB: presents
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U presents -d presents"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+
+  app:
+    build: .
+    restart: unless-stopped
+    env_file: .env
+    environment:
+      # Внутри сети compose БД доступна по хосту "db"
+      DATABASE_URL: postgresql://presents:${POSTGRES_PASSWORD:-presents}@db:5432/presents
+    depends_on:
+      db:
+        condition: service_healthy
+
+volumes:
+  pgdata:

@@ -1,0 +1,48 @@
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "postgresql"
+  url      = env("DATABASE_URL")
+}
+
+/// Пользователь сервиса = его Telegram-аккаунт + личные фильтры.
+model User {
+  id            BigInt   @id // telegram user id
+  username      String?
+  /// Личный api_id пользователя с my.telegram.org.
+  apiId         Int?
+  /// Зашифрованный (AES-256-GCM) личный api_hash пользователя.
+  apiHashEnc    String?
+  /// Зашифрованная (AES-256-GCM) строка сессии userbot'а. null = не подключён.
+  sessionEnc    String?
+  /// Был ли снайпер запущен (для восстановления после рестарта процесса).
+  sniperRunning Boolean  @default(false)
+
+  // ── Фильтры покупки ──
+  pollMinMs       Int     @default(4000)
+  pollMaxMs       Int     @default(9000)
+  onlyLimited     Boolean @default(true)
+  maxPricePerGift Int     @default(0)
+  sessionBudget   Int     @default(0)
+  maxQtyPerGift   Int     @default(1)
+  targetGiftIds   String  @default("") // id через запятую
+  minAvailability Int     @default(0)
+
+  createdAt DateTime   @default(now())
+  updatedAt DateTime   @updatedAt
+  purchases Purchase[]
+}
+
+/// История покупок (для статистики/аудита).
+model Purchase {
+  id        Int      @id @default(autoincrement())
+  userId    BigInt
+  user      User     @relation(fields: [userId], references: [id])
+  giftId    String
+  price     Int
+  createdAt DateTime @default(now())
+
+  @@index([userId])
+}
