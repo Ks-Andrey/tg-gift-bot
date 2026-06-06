@@ -45,6 +45,11 @@ function eventHandlerFor(id: bigint) {
   };
 }
 
+/** Главное меню с кнопкой-переключателем под текущее состояние снайпера. */
+function menu(id: bigint) {
+  return mainMenu(manager.isRunning(id));
+}
+
 async function statusText(id: bigint): Promise<string> {
   const c = await users.getFilters(id);
   const connected = await users.isConnected(id);
@@ -99,7 +104,7 @@ async function runLogin(id: bigint): Promise<void> {
   const chatId = Number(id);
   const send = (text: string, withMenu = false) =>
     botInstance?.api
-      .sendMessage(chatId, text, withMenu ? { reply_markup: mainMenu() } : undefined)
+      .sendMessage(chatId, text, withMenu ? { reply_markup: menu(id) } : undefined)
       .catch(() => {});
   try {
     let creds = await users.getApiCreds(id);
@@ -177,20 +182,20 @@ export function createBot(): Bot {
   bot.command("start", async (ctx) => {
     const id = BigInt(ctx.from!.id);
     await ctx.reply("👋 Бот для снайпинга редких подарков.\n\n" + (await statusText(id)), {
-      reply_markup: mainMenu(),
+      reply_markup: menu(id),
     });
   });
 
   bot.callbackQuery("menu", async (ctx) => {
     const id = BigInt(ctx.from.id);
     await ctx.answerCallbackQuery();
-    await ctx.editMessageText(await statusText(id), { reply_markup: mainMenu() }).catch(() => {});
+    await ctx.editMessageText(await statusText(id), { reply_markup: menu(id) }).catch(() => {});
   });
 
   bot.callbackQuery("status", async (ctx) => {
     const id = BigInt(ctx.from.id);
     await ctx.answerCallbackQuery();
-    await ctx.reply(await statusText(id), { reply_markup: mainMenu() });
+    await ctx.reply(await statusText(id), { reply_markup: menu(id) });
   });
 
   // ── Подключение аккаунта (логин в чате) ──
@@ -207,11 +212,12 @@ export function createBot(): Bot {
   });
 
   bot.command("cancel", async (ctx) => {
-    const st = stateOf(BigInt(ctx.from!.id));
+    const id = BigInt(ctx.from!.id);
+    const st = stateOf(id);
     st.loginInProgress = false;
     st.pendingPrompt = undefined;
     st.awaitingSetting = undefined;
-    await ctx.reply("Отменено.", { reply_markup: mainMenu() });
+    await ctx.reply("Отменено.", { reply_markup: menu(id) });
   });
 
   // ── Настройки ──
@@ -281,39 +287,29 @@ export function createBot(): Bot {
           g.availabilityRemains != null ? `${g.availabilityRemains}/${g.availabilityTotal}` : "—";
         txt += `${giftName(g)} ${giftPrice(g)}⭐ ${g.soldOut ? "SOLD" : "есть"} ост=${avail} (id=${g.id})\n`;
       }
-      await ctx.reply(txt, { reply_markup: mainMenu() });
+      await ctx.reply(txt, { reply_markup: menu(id) });
     } catch (e) {
-      await ctx.reply(`❌ ${errText(e)}`, { reply_markup: mainMenu() });
+      await ctx.reply(`❌ ${errText(e)}`, { reply_markup: menu(id) });
     }
   });
 
-  // ── Запуск / остановка снайпера ──
-  bot.callbackQuery("run", async (ctx) => {
+  // ── Переключатель снайпера (одна кнопка) ──
+  bot.callbackQuery("toggle", async (ctx) => {
     const id = BigInt(ctx.from.id);
     await ctx.answerCallbackQuery();
     if (manager.isRunning(id)) {
-      await ctx.reply("Снайпер уже работает.");
+      manager.stopSniper(id);
+      await ctx.reply("⏹ Снайпер остановлен.", { reply_markup: menu(id) });
       return;
     }
     try {
       await manager.startSniper(id, eventHandlerFor(id));
       await ctx.reply("▶️ Снайпер запущен. Буду присылать события сюда.", {
-        reply_markup: mainMenu(),
+        reply_markup: menu(id),
       });
     } catch (e) {
-      await ctx.reply(`❌ Не удалось запустить: ${errText(e)}`, { reply_markup: mainMenu() });
+      await ctx.reply(`❌ Не удалось запустить: ${errText(e)}`, { reply_markup: menu(id) });
     }
-  });
-
-  bot.callbackQuery("halt", async (ctx) => {
-    const id = BigInt(ctx.from.id);
-    await ctx.answerCallbackQuery();
-    if (!manager.isRunning(id)) {
-      await ctx.reply("Снайпер не запущен.");
-      return;
-    }
-    manager.stopSniper(id);
-    await ctx.reply("⏹ Останавливаю…", { reply_markup: mainMenu() });
   });
 
   // ── Роутер текстовых сообщений: ввод для логина и настроек ──
@@ -375,7 +371,7 @@ export function createBot(): Bot {
     }
 
     // 3) Иначе — меню
-    await ctx.reply("Меню:", { reply_markup: mainMenu() });
+    await ctx.reply("Меню:", { reply_markup: menu(id) });
   });
 
   bot.catch((err) => console.error("Bot error:", err));

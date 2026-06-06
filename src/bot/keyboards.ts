@@ -1,16 +1,14 @@
 import { InlineKeyboard } from "grammy";
 import type { Filters } from "../types";
 
-export function mainMenu(): InlineKeyboard {
+export function mainMenu(running: boolean): InlineKeyboard {
   return new InlineKeyboard()
     .text("🔌 Подключить аккаунт", "connect")
     .row()
     .text("⚙️ Настройки", "settings")
     .text("⭐ Баланс", "balance")
     .row()
-    .text("▶️ Запустить", "run")
-    .text("⏹ Остановить", "halt")
-    .row()
+    .text(running ? "⏹ Остановить" : "▶️ Запустить", "toggle")
     .text("📊 Статус", "status");
 }
 
