@@ -1,4 +1,4 @@
-import { Bot, InputFile, InputMediaBuilder, type Context } from "grammy";
+import { Bot, InputFile, InputMediaBuilder, Keyboard, type Context } from "grammy";
 import QRCode from "qrcode";
 import { config, assertBotToken, assertEncryptionKey } from "../config";
 import * as users from "../db/users";
@@ -23,6 +23,9 @@ function stateOf(id: bigint): UserState {
   return s;
 }
 
+// id запроса для кнопки выбора пользователя (requestUsers → users_shared)
+const RECIPIENT_REQ_ID = 1;
+
 // Числовые настройки: callback data → ключ фильтра + подсказка
 const NUMERIC_SETTINGS: Record<string, { key: keyof Filters; label: string }> = {
   "set:maxPricePerGift": { key: "maxPricePerGift", label: "максимальную цену за подарок в звёздах (0 = без лимита)" },
@@ -38,6 +41,15 @@ function errText(e: unknown): string {
 
 let botInstance: Bot | null = null;
 
+/**
+ * Завершает выбор получателя: убирает reply-клавиатуру выбора пользователя
+ * (remove_keyboard нельзя совместить с inline в одном сообщении) и показывает настройки.
+ */
+async function recipientDone(ctx: Context, id: bigint, text: string): Promise<void> {
+  await ctx.reply(text, { reply_markup: { remove_keyboard: true } });
+  await ctx.reply("⚙️ Настройки:", { reply_markup: settingsMenu(await users.getFilters(id)) });
+}
+
 /** Билдер обработчика событий снайпера для конкретного пользователя. */
 function eventHandlerFor(id: bigint) {
   return (msg: string) => {
@@ -45,9 +57,9 @@ function eventHandlerFor(id: bigint) {
   };
 }
 
-/** Главное меню с кнопкой-переключателем под текущее состояние снайпера. */
-function menu(id: bigint) {
-  return mainMenu(manager.isRunning(id));
+/** Главное меню под текущее состояние (снайпер + подключён ли аккаунт). */
+async function menu(id: bigint) {
+  return mainMenu(manager.isRunning(id), await users.isConnected(id));
 }
 
 async function statusText(id: bigint): Promise<string> {
@@ -102,9 +114,9 @@ const QR_CAPTION =
 async function runLogin(id: bigint): Promise<void> {
   const st = stateOf(id);
   const chatId = Number(id);
-  const send = (text: string, withMenu = false) =>
+  const send = async (text: string, withMenu = false) =>
     botInstance?.api
-      .sendMessage(chatId, text, withMenu ? { reply_markup: menu(id) } : undefined)
+      .sendMessage(chatId, text, withMenu ? { reply_markup: await menu(id) } : undefined)
       .catch(() => {});
   try {
     let creds = await users.getApiCreds(id);
@@ -182,20 +194,20 @@ export function createBot(): Bot {
   bot.command("start", async (ctx) => {
     const id = BigInt(ctx.from!.id);
     await ctx.reply("👋 Бот для снайпинга редких подарков.\n\n" + (await statusText(id)), {
-      reply_markup: menu(id),
+      reply_markup: await menu(id),
     });
   });
 
   bot.callbackQuery("menu", async (ctx) => {
     const id = BigInt(ctx.from.id);
     await ctx.answerCallbackQuery();
-    await ctx.editMessageText(await statusText(id), { reply_markup: menu(id) }).catch(() => {});
+    await ctx.editMessageText(await statusText(id), { reply_markup: await menu(id) }).catch(() => {});
   });
 
   bot.callbackQuery("status", async (ctx) => {
     const id = BigInt(ctx.from.id);
     await ctx.answerCallbackQuery();
-    await ctx.reply(await statusText(id), { reply_markup: menu(id) });
+    await ctx.reply(await statusText(id), { reply_markup: await menu(id) });
   });
 
   // ── Подключение аккаунта (логин в чате) ──
@@ -217,7 +229,7 @@ export function createBot(): Bot {
     st.loginInProgress = false;
     st.pendingPrompt = undefined;
     st.awaitingSetting = undefined;
-    await ctx.reply("Отменено.", { reply_markup: menu(id) });
+    await ctx.reply("Отменено.", { reply_markup: await menu(id) });
   });
 
   // ── Настройки ──
@@ -264,10 +276,81 @@ export function createBot(): Bot {
   bot.callbackQuery("set:recipient", async (ctx) => {
     stateOf(BigInt(ctx.from.id)).awaitingSetting = "set:recipient";
     await ctx.answerCallbackQuery();
+    const pick = new Keyboard()
+      .requestUsers("👤 Выбрать получателя", RECIPIENT_REQ_ID, {
+        request_name: true,
+        request_username: true,
+        max_quantity: 1,
+      })
+      .resized()
+      .oneTime();
     await ctx.reply(
-      "Кому покупать подарки? Пришли @username или id пользователя, " +
-        "или «-» чтобы покупать себе."
+      "Кому покупать подарки?\n" +
+        "• нажми «👤 Выбрать получателя» и выбери пользователя;\n" +
+        "• или 📎 скинь его контакт (скрепка → Контакт);\n" +
+        "• или пришли @username / id;\n" +
+        "• «-» — покупать себе.",
+      { reply_markup: pick }
     );
+  });
+
+  // Получатель через пересланный контакт (📎 → Контакт).
+  bot.on("message:contact", async (ctx) => {
+    const id = BigInt(ctx.from.id);
+    const st = stateOf(id);
+    if (st.awaitingSetting !== "set:recipient") {
+      await ctx.reply("Чтобы задать получателя: ⚙️ Настройки → «Получатель», затем скинь контакт.");
+      return;
+    }
+    st.awaitingSetting = undefined;
+    const c = ctx.message.contact;
+    let phone = (c.phone_number || "").replace(/[^\d+]/g, "");
+    if (phone && !phone.startsWith("+")) phone = "+" + phone;
+    const who = [c.first_name, c.last_name].filter(Boolean).join(" ") || phone;
+    try {
+      if (!phone) throw new Error("в контакте нет номера телефона");
+      const client = await manager.ensureClient(id);
+      await resolveRecipient(client, phone); // проверяем, что юзербот его находит
+      await users.setFilter(id, "recipient", phone);
+      manager.refreshFilters(id, await users.getFilters(id));
+      await recipientDone(ctx, id, `✅ Получатель: ${who} (${phone})`);
+    } catch (e) {
+      await recipientDone(
+        ctx,
+        id,
+        `❌ Не получилось: ${errText(e)}. Можно прислать @username или id вместо контакта.`
+      );
+    }
+  });
+
+  // Получатель через кнопку «👤 Выбрать получателя» (requestUsers → users_shared).
+  bot.on("message:users_shared", async (ctx) => {
+    const id = BigInt(ctx.from.id);
+    const st = stateOf(id);
+    if (st.awaitingSetting !== "set:recipient") return;
+    st.awaitingSetting = undefined;
+    const u = ctx.message.users_shared.users[0];
+    if (!u) {
+      await recipientDone(ctx, id, "Никто не выбран.");
+      return;
+    }
+    // username резолвится надёжно; голый id юзербот часто не находит.
+    const handle = u.username ? "@" + u.username : String(u.user_id);
+    const who = [u.first_name, u.last_name].filter(Boolean).join(" ") || handle;
+    try {
+      const client = await manager.ensureClient(id);
+      await resolveRecipient(client, handle);
+      await users.setFilter(id, "recipient", handle);
+      manager.refreshFilters(id, await users.getFilters(id));
+      await recipientDone(ctx, id, `✅ Получатель: ${who}`);
+    } catch (e) {
+      await recipientDone(
+        ctx,
+        id,
+        `❌ Не удалось выбрать (${errText(e)}). ` +
+          (u.username ? "" : "У пользователя нет @username — скинь его контакт 📎 для надёжности.")
+      );
+    }
   });
 
   // ── Баланс и витрина ──
@@ -287,9 +370,9 @@ export function createBot(): Bot {
           g.availabilityRemains != null ? `${g.availabilityRemains}/${g.availabilityTotal}` : "—";
         txt += `${giftName(g)} ${giftPrice(g)}⭐ ${g.soldOut ? "SOLD" : "есть"} ост=${avail} (id=${g.id})\n`;
       }
-      await ctx.reply(txt, { reply_markup: menu(id) });
+      await ctx.reply(txt, { reply_markup: await menu(id) });
     } catch (e) {
-      await ctx.reply(`❌ ${errText(e)}`, { reply_markup: menu(id) });
+      await ctx.reply(`❌ ${errText(e)}`, { reply_markup: await menu(id) });
     }
   });
 
@@ -299,17 +382,30 @@ export function createBot(): Bot {
     await ctx.answerCallbackQuery();
     if (manager.isRunning(id)) {
       manager.stopSniper(id);
-      await ctx.reply("⏹ Снайпер остановлен.", { reply_markup: menu(id) });
+      await ctx.reply("⏹ Снайпер остановлен.", { reply_markup: await menu(id) });
       return;
     }
     try {
       await manager.startSniper(id, eventHandlerFor(id));
       await ctx.reply("▶️ Снайпер запущен. Буду присылать события сюда.", {
-        reply_markup: menu(id),
+        reply_markup: await menu(id),
       });
     } catch (e) {
-      await ctx.reply(`❌ Не удалось запустить: ${errText(e)}`, { reply_markup: menu(id) });
+      await ctx.reply(`❌ Не удалось запустить: ${errText(e)}`, { reply_markup: await menu(id) });
     }
+  });
+
+  // ── Отвязать аккаунт ──
+  bot.callbackQuery("unlink", async (ctx) => {
+    const id = BigInt(ctx.from.id);
+    await ctx.answerCallbackQuery();
+    if (!(await users.isConnected(id))) {
+      await ctx.reply("Аккаунт не подключён.", { reply_markup: await menu(id) });
+      return;
+    }
+    await manager.disconnect(id);
+    await users.setSession(id, null);
+    await ctx.reply("🔓 Аккаунт отвязан. Сессия удалена.", { reply_markup: await menu(id) });
   });
 
   // ── Роутер текстовых сообщений: ввод для логина и настроек ──
@@ -361,17 +457,25 @@ export function createBot(): Bot {
         }
         const updated = await users.getFilters(id);
         manager.refreshFilters(id, updated);
-        await ctx.reply("✅ Сохранено.", { reply_markup: settingsMenu(updated) });
+        if (which === "set:recipient") {
+          await recipientDone(ctx, id, "✅ Получатель сохранён.");
+        } else {
+          await ctx.reply("✅ Сохранено.", { reply_markup: settingsMenu(updated) });
+        }
       } catch (e) {
-        await ctx.reply(`❌ ${errText(e)}. Открой настройки и попробуй снова.`, {
-          reply_markup: settingsMenu(await users.getFilters(id)),
-        });
+        if (which === "set:recipient") {
+          await recipientDone(ctx, id, `❌ ${errText(e)}. Попробуй снова.`);
+        } else {
+          await ctx.reply(`❌ ${errText(e)}. Открой настройки и попробуй снова.`, {
+            reply_markup: settingsMenu(await users.getFilters(id)),
+          });
+        }
       }
       return;
     }
 
     // 3) Иначе — меню
-    await ctx.reply("Меню:", { reply_markup: menu(id) });
+    await ctx.reply("Меню:", { reply_markup: await menu(id) });
   });
 
   bot.catch((err) => console.error("Bot error:", err));

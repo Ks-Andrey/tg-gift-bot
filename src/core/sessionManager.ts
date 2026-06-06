@@ -105,6 +105,20 @@ class SessionManager {
     this.entries.get(this.key(id))?.sniper?.stop();
   }
 
+  /** Останавливает снайпер, отключает клиент и забывает его (для отвязки аккаунта). */
+  async disconnect(id: bigint): Promise<void> {
+    const k = this.key(id);
+    const e = this.entries.get(k);
+    if (!e) return;
+    e.sniper?.stop();
+    try {
+      await e.client.disconnect();
+    } catch {
+      /* уже отключён */
+    }
+    this.entries.delete(k);
+  }
+
   /** Восстанавливает снайперы пользователей, у которых sniperRunning=true. */
   async resumeAll(onEventFor: (id: bigint) => EventHandler): Promise<void> {
     const ids = await users.listRunningUserIds();
