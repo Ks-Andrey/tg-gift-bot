@@ -41,6 +41,7 @@ export const defaultFilters: Filters = {
   maxQtyPerGift: num("MAX_QTY_PER_GIFT", 1)!,
   targetGiftIds: list("TARGET_GIFT_IDS"),
   minAvailability: num("MIN_AVAILABILITY", 0)!,
+  recipient: process.env.DEFAULT_RECIPIENT ?? "",
 };
 
 export function assertBotToken(): void {

@@ -13,6 +13,7 @@ function rowToFilters(u: User): Filters {
     maxQtyPerGift: u.maxQtyPerGift,
     targetGiftIds: u.targetGiftIds ? u.targetGiftIds.split(",").filter(Boolean) : [],
     minAvailability: u.minAvailability,
+    recipient: u.recipient,
   };
 }
 
